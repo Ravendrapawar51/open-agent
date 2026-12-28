@@ -16,13 +16,13 @@ export class MessageDAO {
 
   /** Lists all messages in chronological order. */
   async listByChat(chatId: string) {
-    return MessageModel.find({ chatId }).sort({ createdAt: 1 }).exec();
+    return MessageModel.find({ chatId }).sort({ createdAt: 1, _id: 1 }).exec();
   }
 
   /** Loads the newest history window and returns it in chronological order. */
   async findRecentForChat(chatId: string, limit: number) {
     const messages = await MessageModel.find({ chatId })
-      .sort({ createdAt: -1 })
+      .sort({ createdAt: -1, _id: -1 })
       .limit(limit)
       .exec();
     return messages.reverse();
