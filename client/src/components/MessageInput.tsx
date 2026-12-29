@@ -124,6 +124,10 @@ export function MessageInput({
     textarea.setSelectionRange(len, len);
   }, [voiceStatus, voice]);
 
+  useEffect(() => {
+    if (!attachment && fileInput.current) fileInput.current.value = '';
+  }, [attachment]);
+
   function handleKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
     // Some browsers report the composition key as 229 at the IME boundary.
     if (event.nativeEvent.isComposing || event.keyCode === 229) return;

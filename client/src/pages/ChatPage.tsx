@@ -6,6 +6,7 @@ import {
   getChat,
   listChats,
   listMessages,
+  pinChat,
   renameChat,
   streamMessage,
   streamRegenerate,
@@ -25,6 +26,8 @@ import { MessageInput } from '../components/MessageInput.tsx';
 import { MessageList } from '../components/MessageList.tsx';
 import { ResponseStylePicker } from '../components/ResponseStylePicker.tsx';
 import { useSpeechRecognition } from '../hooks/useSpeechRecognition.ts';
+import { ShortcutsDialog } from "../components/ShortcutsDialog.tsx";
+import { useShortcuts } from '../hooks/useShortcuts.ts';
 import useBackgroundDoneTitle from '../hooks/useBackgroundDoneTitle.ts';
 
 type ActiveTool = { name: string; status: 'started' | 'finished' };
@@ -112,6 +115,7 @@ export function ChatPage() {
   const [activeTools, setActiveTools] = useState<ActiveTool[]>([]);
   const [newChatDisabledTools, setNewChatDisabledTools] = useState<string[]>([]);
   const [savingTools, setSavingTools] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [newChatStyle, setNewChatStyle] = useState<ResponseStyle>('default');
   // Styles that are still being saved, by chat id, so a slow save only holds up its own chat.
   const [pendingStyles, setPendingStyles] = useState<Partial<Record<string, ResponseStyle>>>({});
@@ -275,6 +279,18 @@ export function ChatPage() {
     navigate('/chats');
   }
 
+  useShortcuts({
+    onNewChat() {
+      newChat();
+      input.current?.focus();
+    },
+    onFocusInput: () => input.current?.focus(),
+    onOpenHelp: () => setShortcutsOpen(true),
+    },
+    input,
+    !shortcutsOpen,
+  );
+
   function storeChatTools(chat: Chat) {
     setChats((current) => {
       const existing = current.find((item) => item.id === chat.id);
@@ -350,6 +366,13 @@ export function ChatPage() {
           : 'Unable to branch this conversation.',
       );
     }
+  }
+  async function handlePinChat(id: string, pinned: boolean) {
+    const updatedChat = await pinChat(id, pinned);
+
+    setChats((current) =>
+      current.map((chat) => (chat.id === id ? { ...chat, pinnedAt: updatedChat.pinnedAt } : chat)),
+    );
   }
 
   async function submit(event: FormEvent<HTMLFormElement>) {
@@ -715,6 +738,7 @@ export function ChatPage() {
         collapsed={sidebarCollapsed}
         onNewChat={newChat}
         onRenameChat={handleRenameChat}
+        onPinChat={handlePinChat}
         onSignOut={() => void logout()}
         onClose={() => setSidebarOpen(false)}
         onCollapse={collapseSidebar}
@@ -726,6 +750,7 @@ export function ChatPage() {
           onMenuClick={openSidebar}
           messages={messages}
           busy={busy}
+          onShortcutsClick={() => setShortcutsOpen(true)}
         />
 
         <section
@@ -798,6 +823,7 @@ export function ChatPage() {
           </p>
         </div>
       </main>
+      {shortcutsOpen && <ShortcutsDialog onClose={() => setShortcutsOpen(false)} />}
     </div>
   );
 }

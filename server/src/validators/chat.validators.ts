@@ -14,6 +14,7 @@ function validDisabledTools(value: unknown): boolean {
 const disabledToolsValidator = () => body('disabledTools').isArray().bail()
   .custom(validDisabledTools).withMessage('Disabled tools must contain unique registered tool names');
 
+/** Largest JSON-encoded attachment text accepted. */
 export const MAX_ATTACHMENT_JSON_BYTES = 64 * 1024;
 
 function isStrictAttachment(value: unknown): value is { name: string; text: string } {
@@ -55,7 +56,12 @@ export const conversationIdValidators = [
 
 /** Validates a trimmed message and the optional conversation it continues. */
 export const sendMessageValidators = [
-  body('content').isString().bail().trim().isLength({ min: 1, max: 4000 }).withMessage('Message must be 1–4000 characters'),
+  body('content')
+    .isString()
+    .bail()
+    .trim()
+    .isLength({ min: 1, max: 4000 })
+    .withMessage('Message must be 1–4000 characters'),
   body('conversationId').optional().isString().bail().isMongoId().withMessage('Invalid conversation id'),
   body('attachment')
     .optional()
@@ -82,7 +88,20 @@ export const sendMessageValidators = [
 /** Validates the conversation id and replacement title for a rename request. */
 export const renameConversationValidators = [
   param('conversationId').isMongoId().withMessage('Invalid conversation id'),
-  body('title').isString().bail().trim().isLength({ min: 1, max: 80 }).withMessage('Title must be 1–80 characters'),
+  body('title')
+    .isString()
+    .bail()
+    .trim()
+    .isLength({ min: 1, max: 80 })
+    .withMessage('Title must be 1–80 characters'),
+];
+
+/** Validates a conversation pin or unpin request. */
+export const pinConversationValidators = [
+  param('conversationId').isMongoId().withMessage('Invalid conversation id'),
+  body('pinned')
+    .custom((value) => typeof value === 'boolean')
+    .withMessage('Pinned must be a boolean'),
 ];
 
 /** Validates the conversation and message identifiers for branching. */
