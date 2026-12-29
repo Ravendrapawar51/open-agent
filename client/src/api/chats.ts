@@ -8,6 +8,7 @@ export type Chat = {
   disabledTools?: string[];
   style?: ResponseStyle;
 };
+export type ChatAttachment = { name: string; text: string };
 export type TokenUsage = {
   inputTokens: number;
   outputTokens: number;
@@ -66,6 +67,7 @@ export async function branchChat(chatId: string, messageId: string): Promise<Cha
 export function streamMessage(
   content: string,
   conversationId?: string,
+  attachment?: ChatAttachment,
   disabledTools?: string[],
   style?: ResponseStyle,
 ): Promise<Response> {
@@ -74,6 +76,7 @@ export function streamMessage(
     body: JSON.stringify({
       content,
       conversationId,
+      ...(attachment ? { attachment } : {}),
       disabledTools: conversationId || !disabledTools?.length ? undefined : disabledTools,
       style: conversationId || style === 'default' ? undefined : style,
     }),

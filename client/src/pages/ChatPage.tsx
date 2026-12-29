@@ -12,6 +12,7 @@ import {
   updateChatStyle,
   updateChatTools,
   type Chat,
+  type ChatAttachment,
   type Message,
   type ResponseStyle,
 } from '../api/chats.ts';
@@ -58,6 +59,37 @@ export function isNearBottom(
   return element.scrollHeight - element.scrollTop - element.clientHeight <= threshold;
 }
 
+function mergeReconciledMessages(currentMessages: Message[], savedMessages: Message[]): Message[] {
+  const mergedMessages: Message[] = [];
+  let savedIndex = 0;
+
+  for (const currentMessage of currentMessages) {
+    if (
+      currentMessage.id === 'assistant-pending' ||
+      currentMessage.id.startsWith('assistant-pending-') ||
+      currentMessage.id === 'assistant-regenerating'
+    ) {
+      continue;
+    }
+
+    const matchIndex = savedMessages.findIndex((savedMessage, index) =>
+      index >= savedIndex &&
+      (savedMessage.id === currentMessage.id ||
+        (currentMessage.role === 'user' &&
+          savedMessage.role === 'user' &&
+          savedMessage.content === currentMessage.content)));
+
+    if (matchIndex >= 0) {
+      mergedMessages.push(...savedMessages.slice(savedIndex, matchIndex + 1));
+      savedIndex = matchIndex + 1;
+    } else if (currentMessage.role === 'assistant') {
+      mergedMessages.push(currentMessage);
+    }
+  }
+
+  return [...mergedMessages, ...savedMessages.slice(savedIndex)];
+}
+
 export function ChatPage() {
   const { chatId } = useParams();
   const navigate = useNavigate();
@@ -71,6 +103,8 @@ export function ChatPage() {
   const prompt = drafts[draftKey] ?? '';
   const promptRef = useRef('');
   const promptRevisionRef = useRef(0);
+  const [attachment, setAttachment] = useState<ChatAttachment>();
+  const [attachmentResetKey, setAttachmentResetKey] = useState(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -159,6 +193,7 @@ export function ChatPage() {
     setActiveTools([]);
     abortVoice();
     setError('');
+    setAttachment(undefined);
 
     if (!chatId) {
       resetAutoScroll();
@@ -232,6 +267,8 @@ export function ChatPage() {
     abortVoice();
     setDrafts((current) => ({ ...current, new: '' }));
     setError('');
+    setAttachment(undefined);
+    setAttachmentResetKey((current) => current + 1);
     setSidebarOpen(false);
     setNewChatDisabledTools([]);
     setNewChatStyle('default');
@@ -322,6 +359,7 @@ export function ChatPage() {
     const submittedChatId = chatId;
     const submittedDisabledTools = disabledTools;
     const submittedStyle = style;
+    const submittedAttachment = attachment;
     const userMessageId = crypto.randomUUID();
     const pendingMessageId = `assistant-pending-${crypto.randomUUID()}`;
     let responseChatId = chatId;
@@ -336,6 +374,7 @@ export function ChatPage() {
     promptRevisionRef.current += 1;
     const clearedPromptRevision = promptRevisionRef.current;
     setPrompt('');
+    setAttachment(undefined);
     setError('');
     setActiveTools([]);
     setBusy(true);
@@ -348,6 +387,7 @@ export function ChatPage() {
       const response = await streamMessage(
         content,
         chatId,
+        submittedAttachment,
         chatId ? undefined : submittedDisabledTools,
         submittedStyle,
       );
@@ -409,10 +449,7 @@ export function ChatPage() {
               const stillVisible = currentChatId.current === savedChatId
                 || startedChatId.current === savedChatId;
               if (stillVisible) {
-                setMessages([
-                  ...savedMessages,
-                  ...(interruptedMessage ? [interruptedMessage] : []),
-                ]);
+                setMessages((current) => mergeReconciledMessages(current, savedMessages));
               }
             } catch (reconcileReason: unknown) {
               const stillVisible = currentChatId.current === savedChatId
@@ -430,6 +467,7 @@ export function ChatPage() {
             message.id !== pendingMessageId && message.id !== userMessageId));
           if (!wasCancelled && promptRevisionRef.current === clearedPromptRevision && promptRef.current === '') {
             updatePrompt(content);
+            setAttachment(submittedAttachment);
             input.current?.focus();
           }
         }
@@ -747,9 +785,12 @@ export function ChatPage() {
           <MessageInput
             value={prompt}
             busy={busy || savingTools || Boolean(pendingStyle)}
+            attachment={attachment}
+            attachmentResetKey={`${chatId ?? 'new'}:${attachmentResetKey}`}
             inputRef={input}
             voice={voice}
             onChange={updatePrompt}
+            onAttachmentChange={setAttachment}
             onSubmit={submit}
           />
           <p className="mt-3 text-center text-xs text-muted">

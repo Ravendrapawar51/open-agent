@@ -87,6 +87,12 @@ describe('chat workspace', () => {
     );
   }
 
+  function textFile(name: string, text: string): File {
+    const file = new File([text], name, { type: 'text/plain' });
+    Object.defineProperty(file, 'text', { value: vi.fn().mockResolvedValue(text) });
+    return file;
+  }
+
   beforeEach(() => {
     window.localStorage.clear();
     vi.stubGlobal('matchMedia', () => ({ matches: false }));
@@ -1063,11 +1069,59 @@ describe('chat workspace', () => {
     ]);
   });
 
+  it('preserves consecutive partial EOF replies during history reconciliation', async () => {
+    let sendCount = 0;
+    let messageLoads = 0;
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === '/api/conversation' && init?.method === 'POST') {
+        sendCount += 1;
+        const prompt = sendCount === 1 ? 'Prompt A' : 'Prompt B';
+        return new Response(
+          'event: conversation\ndata: {"conversationId":"chat-1","title":"Trip to Kyoto"}\n\n'
+          + `event: token\ndata: {"text":"Partial answer ${prompt.slice(-1)}"}\n\n`,
+          { headers: { 'Content-Type': 'text/event-stream' } },
+        );
+      }
+      if (url === '/api/conversation') return Response.json({ success: true, data: { conversations: chats } });
+      if (url === '/api/conversation/chat-1/messages') {
+        messageLoads += 1;
+        const messages = messageLoads < 2
+          ? []
+          : [
+            { id: 'saved-prompt-a', role: 'user', content: 'Prompt A' },
+            ...(messageLoads >= 3 ? [{ id: 'saved-prompt-b', role: 'user', content: 'Prompt B' }] : []),
+          ];
+        return Response.json({ success: true, data: { messages } });
+      }
+      throw new Error(`Unexpected request: ${url}`);
+    }));
+    const user = userEvent.setup();
+    renderChat('/chats/chat-1');
+    const composer = screen.getByRole('textbox', { name: 'Message' });
+
+    await user.type(composer, 'Prompt A{Enter}');
+    expect(await screen.findByText('Partial answer A')).toBeInTheDocument();
+    await waitFor(() => expect(messageLoads).toBe(2));
+
+    await user.type(composer, 'Prompt B{Enter}');
+    expect(await screen.findByText('Partial answer B')).toBeInTheDocument();
+    await waitFor(() => expect(messageLoads).toBe(3));
+
+    expect(screen.getAllByRole('article').map((message) =>
+      message.querySelector('.markdown-content')?.textContent ?? message.textContent))
+      .toEqual(['Prompt A', 'Partial answer A', 'Prompt B', 'Partial answer B']);
+    expect(screen.getAllByText('Interrupted')).toHaveLength(2);
+  });
+
   it('does not restore a rejected send after switching chats', async () => {
     let rejectSend!: (reason: Error) => void;
     const pendingSend = new Promise<Response>((_resolve, reject) => { rejectSend = reject; });
+    let submittedAttachment: unknown;
     vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
-      if (url === '/api/conversation' && init?.method === 'POST') return pendingSend;
+      if (url === '/api/conversation' && init?.method === 'POST') {
+        submittedAttachment = JSON.parse(String(init.body)).attachment;
+        return pendingSend;
+      }
       if (url === '/api/conversation') return Response.json({ success: true, data: { conversations: chats } });
       if (url === '/api/conversation/chat-1/messages' || url === '/api/conversation/chat-2/messages') {
         return Response.json({ success: true, data: { messages: [] } });
@@ -1076,17 +1130,57 @@ describe('chat workspace', () => {
     }));
     const user = userEvent.setup();
     renderChat('/chats/chat-1');
+    await user.upload(screen.getByLabelText('Choose text file'), textFile('chat-one.txt', 'Only for chat one'));
+    expect(screen.getByText('chat-one.txt')).toBeInTheDocument();
     await user.type(screen.getByRole('textbox', { name: 'Message' }), 'First chat draft{Enter}');
+    await waitFor(() => expect(submittedAttachment).toEqual({
+      name: 'chat-one.txt',
+      text: 'Only for chat one',
+    }));
     await user.click(await screen.findByRole('link', { name: 'Team time zones' }));
     await waitFor(() => expect(fetch).toHaveBeenCalledWith(
       '/api/conversation/chat-2/messages', expect.objectContaining({ credentials: 'include' }),
     ));
     await screen.findByText('What would you like to explore?');
+    expect(screen.queryByText('chat-one.txt')).not.toBeInTheDocument();
 
     await act(async () => rejectSend(new Error('Network unavailable')));
 
     expect(screen.getByRole('textbox', { name: 'Message' })).toHaveValue('');
+    expect(screen.queryByText('chat-one.txt')).not.toBeInTheDocument();
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('restores an attachment after a rejected send in the same chat', async () => {
+    let rejectSend!: (reason: Error) => void;
+    const pendingSend = new Promise<Response>((_resolve, reject) => { rejectSend = reject; });
+    let submittedAttachment: unknown;
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === '/api/conversation' && init?.method === 'POST') {
+        submittedAttachment = JSON.parse(String(init.body)).attachment;
+        return pendingSend;
+      }
+      if (url === '/api/conversation') return Response.json({ success: true, data: { conversations: chats } });
+      if (url === '/api/conversation/chat-1/messages') {
+        return Response.json({ success: true, data: { messages: [] } });
+      }
+      throw new Error(`Unexpected request: ${url}`);
+    }));
+    const user = userEvent.setup();
+    renderChat('/chats/chat-1');
+    const composer = screen.getByRole('textbox', { name: 'Message' });
+    await user.upload(screen.getByLabelText('Choose text file'), textFile('notes.txt', 'Relevant notes'));
+    await user.type(composer, 'Use these notes{Enter}');
+    await waitFor(() => expect(submittedAttachment).toEqual({
+      name: 'notes.txt',
+      text: 'Relevant notes',
+    }));
+
+    await act(async () => rejectSend(new Error('Network unavailable')));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('The assistant could not reply.');
+    expect(composer).toHaveValue('Use these notes');
+    expect(screen.getByText('notes.txt')).toBeInTheDocument();
   });
 
   it('keeps an explicitly aborted send quiet and does not restore its draft', async () => {
