@@ -25,6 +25,7 @@ type Props = {
   value: string;
   busy: boolean;
   streaming?: boolean;
+  sendBlocked?: boolean;
   attachment?: ChatAttachment;
   attachmentResetKey?: string;
   inputRef?: Ref<HTMLTextAreaElement>;
@@ -50,6 +51,7 @@ export function MessageInput({
   value,
   busy,
   streaming = false,
+  sendBlocked,
   attachment,
   attachmentResetKey,
   inputRef,
@@ -317,7 +319,7 @@ export function MessageInput({
               key="send"
               type="submit"
               aria-label="Send message"
-              disabled={busy || isVoiceActive || !length || overLimit}
+              disabled={busy || sendBlocked || isVoiceActive || !length || overLimit}
               className="grid size-11 shrink-0 place-items-center rounded-full bg-accent text-accent-text transition-colors hover:bg-accent-hover disabled:opacity-40"
             >
               <Icon name="arrow-up" />
