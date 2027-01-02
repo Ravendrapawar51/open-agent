@@ -1,3 +1,4 @@
+import { useSpeech } from '../hooks/useSpeech.ts';
 import { Children, isValidElement, memo, useEffect, useId, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import type { ActiveTool, Message } from '../api/chats.ts';
@@ -13,7 +14,14 @@ import { Skeleton } from './Skeleton.tsx';
 import { MarkdownCodeBlock } from './MarkdownCodeBlock.tsx';
 import { ChartBlock } from './ChartBlock.tsx';
 import { TranslateMenu } from './TranslateMenu.tsx';
+import { QuoteButton } from './QuoteButton.tsx';
 
+
+type QuoteSelection = {
+  text: string;
+  top:number;
+  left:number;
+};
 
 type Greeting = {
   fromHour: number;
@@ -24,6 +32,7 @@ export type FollowUps = { messageId: string; suggestions: string[] };
 
 type Props = {
   conversationId?: string;
+  chatId?: string;
   messages: Message[];
   loading?: boolean;
   busy: boolean;
@@ -34,8 +43,10 @@ type Props = {
   onFollowUp?: (text: string) => void;
   onBranch: (messageId: string) => void;
   onRegenerate: (messageId: string) => void;
+  onQuote?:(quote:string)=>void;
 };
 type DisplayStep = { key: string; name: string; status: 'started' | 'finished'; input: string };
+
 
 const weekdayGreetings: Greeting[] = [
   {
@@ -102,6 +113,21 @@ function isWeekend(date: Date): boolean {
   return day === 0 || day === 6;
 }
 
+function assistantArticleFor(node: Node | null): HTMLElement | null {
+  const element = node instanceof Element ? node : node?.parentElement;
+  const article = element?.closest<HTMLElement>('article[data-message-id]');
+
+  if (!article || article.dataset.userMessage === 'true') {
+    return null;
+  }
+
+  const id = article.dataset.messageId;
+  if (id === 'assistant-pending' || id === 'assistant-regenerating') {
+    return null;
+  }
+  return article;
+}
+
 const suggestions = [
   'What time is it in Tokyo right now?',
   'What is 18% of 2,450?',
@@ -130,6 +156,7 @@ function chartJson(children: ReactNode): string | null {
 
 export function MessageList({
   conversationId,
+  chatId,
   messages,
   loading = false,
   busy,
@@ -140,9 +167,50 @@ export function MessageList({
   onRegenerate,
   followUps,
   onFollowUp,
+  onQuote,
 }: Props) {
   const [greeting, setGreeting] = useState(() => greetingFor(new Date()));
   const [useWeekendAlternative] = useState(() => Math.random() < 0.2);
+  const [quoteSelection, setQuoteSelection] = useState<QuoteSelection | null>(null);
+
+  useEffect(() => {
+    function updateSelection() {
+      const selection = window.getSelection();
+      const text = selection?.toString() ?? '';
+
+      if (!selection || selection.isCollapsed || selection.rangeCount === 0 || !text) {
+        setQuoteSelection(null);
+        return;
+      }
+
+      const startArticle = assistantArticleFor(selection.anchorNode);
+      const endArticle = assistantArticleFor(selection.focusNode);
+
+      if (!startArticle || startArticle !== endArticle) {
+        setQuoteSelection(null);
+        return;
+      }
+
+      const rect = selection.getRangeAt(0).getBoundingClientRect();
+      setQuoteSelection({
+        text,
+        top: rect.bottom + 8,
+        left: rect.left,
+      });
+    }
+
+    function hideQuoteButton() {
+      setQuoteSelection(null);
+    }
+
+    document.addEventListener('selectionchange', updateSelection);
+    document.addEventListener('scroll', hideQuoteButton, true);
+
+    return () => {
+      document.removeEventListener('selectionchange', updateSelection);
+      document.removeEventListener('scroll', hideQuoteButton, true);
+    };
+  }, []);
 
   useEffect(() => {
     if (messages.length > 0) return;
@@ -153,6 +221,15 @@ export function MessageList({
     return () => window.clearInterval(interval);
   }, [messages.length]);
 
+    const { supported, speakingMessageId, speak, stop } = useSpeech();
+
+  // Sending a new message stops the current reading.
+  useEffect(() => {
+    if (busy) stop();
+  }, [busy, stop]);
+
+  // The cleanup runs when the active chat changes and when the list unmounts.
+  useEffect(() => () => stop(), [chatId, stop]);
   if (loading) {
     return (
       <div data-testid="message-placeholders" aria-hidden="true" className="mx-auto max-w-3xl space-y-10 print:hidden">
@@ -250,12 +327,24 @@ export function MessageList({
             canRegenerate={canRegenerate}
             onRegenerate={() => onRegenerate(message.id)}
             onYes={offersYes && message.id === latest?.id ? () => onFollowUp?.('Yes') : undefined}
+            canSpeak={supported} speaking={speakingMessageId === message.id}
+            onToggleSpeech={() => speakingMessageId === message.id ? stop() : speak(message.id, message.content)}
             onBranch={onBranch}
           />
         );
       })}
       {onFollowUp && replies.length > 0 && (
         <FollowUpChips suggestions={replies} disabled={busy} onPick={onFollowUp} />
+      )}
+      {quoteSelection && onQuote && (
+        <QuoteButton
+          top={quoteSelection.top}
+          left={quoteSelection.left}
+          onQuote={() => {
+            onQuote(quoteSelection.text);
+            setQuoteSelection(null);
+          }}
+        />
       )}
     </div>
   );
@@ -277,6 +366,7 @@ function FollowUpChips({ suggestions, disabled, onPick }: { suggestions: string[
 
 const AssistantMessage = memo(function AssistantMessage({
   conversationId,
+  canSpeak, speaking, onToggleSpeech,
   message,
   busy,
   activeTools,
@@ -289,6 +379,7 @@ const AssistantMessage = memo(function AssistantMessage({
   message: Message;
   busy: boolean;
   activeTools: ActiveTool[];
+  canSpeak: boolean; speaking: boolean; onToggleSpeech: () => void;
   canRegenerate: boolean;
   onRegenerate: () => void;
   onYes?: () => void;
@@ -399,6 +490,11 @@ const AssistantMessage = memo(function AssistantMessage({
               messageId={message.id}
               translations={message.translations}
             />
+          )}
+          {canSpeak && (
+            <IconButton label={speaking ? 'Stop reading' : 'Read aloud'} onClick={onToggleSpeech} className="-ml-2.5 size-9">
+              <Icon name={speaking ? 'square' : 'volume'} className="size-[18px]" />
+            </IconButton>
           )}
           {/* Only a saved, complete answer can be rated; a stopped one was never stored. */}
           {!message.stopped && isPersistedMessageId(message.id) && <MessageFeedback message={message} />}
